@@ -1,0 +1,232 @@
+# [ 태양 고도에 따른 전천 편광 분포 시뮬레이션 ]
+
+import numpy as np
+import matplotlib.pyplot as plt
+
+# 화면 좌표 설정
+N = 400
+x = np.linspace(-1, 1, N)
+y = np.linspace(-1, 1, N)
+X, Y = np.meshgrid(x, y)
+
+R = np.sqrt(X**2 + Y**2)
+mask = R <= 1
+
+# (챗지피티) 구현 방법 질문 > 정사영 방식
+
+alt = np.arccos(np.clip(R, 0, 1))       # 고도
+az = np.mod(np.arctan2(X, Y), 2*np.pi)  # 방위각
+
+# 벡터 변환
+r = np.stack([
+    np.cos(alt) * np.sin(az),
+    np.cos(alt) * np.cos(az),
+    np.sin(alt)
+], axis=-1)
+
+e_az = np.stack([
+    np.cos(az),
+    -np.sin(az),
+    np.zeros_like(az)
+], axis=-1)
+
+e_alt = np.stack([
+    -np.sin(alt) * np.sin(az),
+    -np.sin(alt) * np.cos(az),
+    np.cos(alt)
+], axis=-1)
+
+# (챗지피티) AI로 생성 > 3차원 공간에서 계산된 편광 방향을 2차원 원형 화면에 정확하게 투영하기 위해 각 지점마다 방위각 방향(e_az)과 고도 방향(e_alt)의 기준 화살표를 미리 만들어두는 코드
+
+fig, axes = plt.subplots(
+    2, 3,
+    figsize=(16, 10),
+    constrained_layout=True
+)
+axes = axes.flatten()
+
+# 태양 위치 계산
+latitude = np.deg2rad(23.44)
+declination = np.deg2rad(23.44)
+
+# 태양 고도 설정
+sun_alts = np.array([0, 30, 45, 60, 90])
+
+sun_azs = []
+hour_angles = []
+
+for h in sun_alts:
+
+    h_rad = np.deg2rad(h)
+
+    cos_H = (np.sin(h_rad)- np.sin(latitude) * np.sin(declination)
+    ) / (np.cos(latitude) * np.cos(declination))
+    cos_H = np.clip(cos_H, -1, 1)
+
+    H = -np.arccos(cos_H)
+
+    east = -np.cos(declination) * np.sin(H)
+    north = (np.cos(latitude) * np.sin(declination)
+        - np.sin(latitude) * np.cos(declination) * np.cos(H))
+
+    # 방위각: 북쪽 0, 동쪽 90, 남쪽 180, 서쪽 270 (단위:도)
+    sun_az = np.mod(np.arctan2(east, north), 2*np.pi)
+
+    # 천정에서는 방위각이 정의되지 않으므로 0으로 설정
+    if h == 90:
+        sun_az = 0
+
+    sun_azs.append(sun_az)
+    hour_angles.append(H)
+
+
+
+# 태양 고도별 편광 분포 계산
+
+for i, (ax, sun_alt_deg, sun_az) in enumerate(
+    zip(axes[:5], sun_alts, sun_azs)
+):
+
+    sun_alt = np.deg2rad(sun_alt_deg)
+
+    # 태양의 위치를 3차원 단위벡터로 표현
+    s = np.array([
+        np.cos(sun_alt) * np.sin(sun_az),
+        np.cos(sun_alt) * np.cos(sun_az),
+        np.sin(sun_alt)
+    ])
+
+
+    # 태양 방향과 관측 방향의 내적으로 산란각 계산
+    cos_theta = np.sum(r * s, axis=-1)
+    cos_theta = np.clip(cos_theta, -1, 1)
+
+    # 편광도 계산
+    P = (1 - cos_theta**2) / (1 + cos_theta**2)
+    P[~mask] = np.nan
+
+    # 편광 방향 계산                        # (챗지피티) 편광 방향 계산 절차 질문
+    E = np.cross(s, r)
+    E_norm = np.linalg.norm(E, axis=-1)
+
+    E_unit = np.zeros_like(E)
+    valid = E_norm > 1e-8
+    E_unit[valid] = E[valid] / E_norm[valid, None]
+
+    # 편광 방향을 고도 및 방위각 방향 성분으로 분해
+    E_az = np.sum(E_unit * e_az, axis=-1)
+    E_alt = np.sum(E_unit * e_alt, axis=-1)
+
+    # 접선 방향 성분을 화면의 수평·수직 성분으로 변환
+    U = (np.cos(alt) * np.cos(az) * E_az
+        - np.sin(alt) * np.sin(az) * E_alt)
+
+    V = (-np.cos(alt) * np.sin(az) * E_az
+        - np.sin(alt) * np.cos(az) * E_alt)
+
+    UV_norm = np.sqrt(U**2 + V**2)
+    valid_uv = (UV_norm > 1e-8) & (P > 1e-4) & mask     # 유효한 구간 선택
+
+    U[valid_uv] /= UV_norm[valid_uv]    # 정규화
+    V[valid_uv] /= UV_norm[valid_uv]
+
+    U[~valid_uv] = np.nan
+    V[~valid_uv] = np.nan
+
+
+
+    # 편광도 분포 시각화
+    im = ax.imshow(
+        P,
+        extent=[-1, 1, -1, 1],
+        origin='lower',
+        cmap='viridis',
+        vmin=0,
+        vmax=1
+    )
+
+    # 편광 방향을 선분으로 표시
+    step = 22
+
+    ax.quiver(
+        X[::step, ::step],
+        Y[::step, ::step],
+        U[::step, ::step],
+        V[::step, ::step],
+        color='white',
+        pivot='middle',
+        headlength=0,
+        headwidth=0,
+        headaxislength=0,
+        scale=25,
+        width=0.003
+    )
+
+    # 태양 위치 표시
+    sun_x = np.cos(sun_alt) * np.sin(sun_az)
+    sun_y = np.cos(sun_alt) * np.cos(sun_az)
+
+    ax.scatter(
+        sun_x, sun_y,
+        color='red',
+        marker='*',
+        s=150,
+        zorder=5
+    )
+
+    # 태양시 계산
+    solar_time = 12 + np.rad2deg(hour_angles[i]) / 15
+
+    hour = int(solar_time)
+    minute = int(round((solar_time - hour) * 60))
+
+    if minute == 60:
+        hour += 1
+        minute = 0
+
+
+
+    # 그래프 제목
+    ax.set_title(
+        f'Sun altitude = {sun_alt_deg}°\n'
+        f'Solar time = {hour:02d}:{minute:02d}',
+        fontsize=12,
+        pad=12
+    )
+
+    ax.set_aspect('equal')
+    ax.set_xlim(-1.05, 1.05)
+    ax.set_ylim(-1.05, 1.05)
+    ax.set_xlabel('East (+) / West (-)', fontsize=10)
+    ax.set_ylabel('North (+) / South (-)', fontsize=10)
+
+    # 방위 표시 원 내부에 배치
+    label_style = dict(
+        fontsize=9,
+        ha='center',
+        va='center',
+        bbox=dict(
+            facecolor='white',
+            alpha=0.65,
+            edgecolor='none',
+            pad=1
+        )
+    )
+    ax.text(0, 0.94, 'N', **label_style)
+    ax.text(0, -0.94, 'S', **label_style)
+    ax.text(0.94, 0, 'E', **label_style)
+    ax.text(-0.94, 0, 'W', **label_style)
+        
+
+
+
+# (챗지피티) 원하는 그래프 레이아웃을 입력하여 생성함 (컬러바 생성 방법 및 위치)
+axes[5].axis('off')
+cax = axes[5].inset_axes([0.43, 0.15, 0.10, 0.70])
+
+cbar = fig.colorbar(im, cax=cax)
+cbar.set_label('Degree of Linear Polarization', fontsize=11, labelpad=12)
+cbar.ax.tick_params(labelsize=10)
+
+fig.suptitle('All-Sky Polarization Distribution at Different Solar Elevations', fontsize=15)
+plt.show()
